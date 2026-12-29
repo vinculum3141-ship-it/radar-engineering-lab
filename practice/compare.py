@@ -1,6 +1,39 @@
 """
 Compare DC removal on synthetic range-Doppler maps (Block 6 companion)
 
+Quick start
+-----------
+Requires Python 3 and NumPy. From the repository root, run:
+
+    .venv/bin/python practice/compare.py
+    .venv/bin/python practice/compare.py --seed 2
+
+The script imports simulate() and range_doppler() from practice/occupancy.py.
+It uses seed 1 by default, with the fixed-reference checks below. Other seeds
+produce different scenes and noise, so those fixed-reference checks are skipped.
+
+Reading the output
+------------------
+The four rows compare walking and clutter scenes, each before and after
+slow-time mean subtraction. Range and velocity identify the strongest cell;
+power is its linear map power, and peak/median is its power relative to the
+median of the entire map in dB. The median is not a local background estimate.
+
+Processing: simulate a scene -> optionally subtract each fast-time sample's
+mean across chirps -> form the range-Doppler map -> locate its strongest cell
+-> compare the peak power with the whole-map median. Each before/after pair
+uses the same seed, so it starts from the same simulated samples.
+
+The noise-peak interpretation below is based on knowing the synthetic scene;
+the strongest cell alone does not establish what is present in a real scene.
+Mean subtraction also attenuates sufficiently slow-moving returns, depending
+on the observation interval and processing, not just stationary returns.
+
+Experiments: predict the result first, then try another seed. For a stationary
+person or different target speeds, change the relevant simulated return in
+occupancy.py or build a separate scenario, then compare the results. The fixed
+seed-1 checks are specific to the original, unmodified scenario.
+
 What this script demonstrates
 -----------------------------
 Subtracting the slow-time (chirp) mean from the raw [chirp, fast-time] cube
@@ -31,16 +64,19 @@ clutter, no DC:   1.1992 m, 0.0000 m/s, power 0.5054 (static clutter dominates)
 clutter, with DC: 9.8932 m, -5.2047 m/s, power 0.0013 (noise peak, ~10.98 dB over median)
 """
 
-from occupancy import simulate, range_doppler
+import argparse
+
 import numpy as np
+
+from occupancy import simulate, range_doppler
 
 SCENES = ("walking", "clutter")
 REMOVE_OPTIONS = (False, True)
 
 
-def peak_row(scene, remove_dc):
+def peak_row(scene, remove_dc, seed=1):
     """Return (range_m, velocity_m_s, power, peak_to_median_db) of strongest cell."""
-    x = simulate(scene)
+    x = simulate(scene, seed=seed)
     if remove_dc:
         # Subtract mean across slow time (axis 0 = chirps), per fast-time bin.
         x = x - x.mean(axis=0, keepdims=True)
@@ -51,50 +87,69 @@ def peak_row(scene, remove_dc):
     return float(ranges[j]), float(velocity[i]), peak, peak_to_median_db
 
 
-rows = {(s, r): peak_row(s, r) for s in SCENES for r in REMOVE_OPTIONS}
+def main():
+    """Print the comparison and report all fixed-reference checks for seed 1."""
+    parser = argparse.ArgumentParser(description="Compare slow-time mean subtraction in synthetic scenes.")
+    parser.add_argument("--seed", type=int, default=1, help="simulation seed (default: 1)")
+    args = parser.parse_args()
+    if args.seed < 0:
+        parser.error("--seed must be non-negative")
 
-print("Compare DC removal on synthetic range-Doppler maps")
-print("=" * 82)
-print("Given: occupancy.py config (60 GHz, 1 GHz sweep, 64 chirps, PRI 150 us)")
-print("       DC removal = subtract slow-time mean (axis 0) before window + FFT2")
-print()
-print(f"{'Scene':>9} | {'remove DC':>10} | {'range (m)':>10} | {'velocity (m/s)':>15} | "
-      f"{'power':>10} | {'peak/median (dB)':>17}")
-print("-" * 82)
-for scene in SCENES:
-    for remove in REMOVE_OPTIONS:
-        r_m, v_ms, power, ratio_db = rows[(scene, remove)]
-        print(f"{scene:>9} | {str(remove):>10} | {r_m:10.4f} | {v_ms:15.4f} | "
-              f"{power:10.4f} | {ratio_db:17.2f}")
-print()
+    rows = {(s, r): peak_row(s, r, seed=args.seed) for s in SCENES for r in REMOVE_OPTIONS}
 
-walking_false, walking_true = rows[("walking", False)], rows[("walking", True)]
-clutter_false, clutter_true = rows[("clutter", False)], rows[("clutter", True)]
+    print("Compare DC removal on synthetic range-Doppler maps")
+    print("=" * 82)
+    print("Given: occupancy.py config (60 GHz, 1 GHz sweep, 64 chirps, PRI 150 us)")
+    print(f"       seed = {args.seed}; DC removal = slow-time mean subtraction before window + FFT2")
+    print()
+    print(f"{'Scene':>9} | {'remove DC':>10} | {'range (m)':>10} | {'velocity (m/s)':>15} | "
+          f"{'power':>10} | {'peak/median (dB)':>17}")
+    print("-" * 82)
+    for scene in SCENES:
+        for remove in REMOVE_OPTIONS:
+            r_m, v_ms, power, ratio_db = rows[(scene, remove)]
+            print(f"{scene:>9} | {str(remove):>10} | {r_m:10.4f} | {v_ms:15.4f} | "
+                  f"{power:10.4f} | {ratio_db:17.2f}")
+    print()
 
-assert np.isclose(walking_false[0], 2.0985, atol=1e-3)
-assert np.isclose(walking_false[1], 1.3012, atol=1e-3)
-assert np.isclose(walking_false[2], 0.5203, atol=1e-3)
-print("TEST A PASS: walking scene peaks at ~2.10 m, +1.30 m/s, power ~0.5203.")
+    failed = False
+    if args.seed == 1:
+        walking_false, walking_true = rows[("walking", False)], rows[("walking", True)]
+        clutter_false, clutter_true = rows[("clutter", False)], rows[("clutter", True)]
+        tests = (
+            ("TEST A", "walking scene matches the reference peak",
+             np.isclose(walking_false[0], 2.0985, atol=1e-3)
+             and np.isclose(walking_false[1], 1.3012, atol=1e-3)
+             and np.isclose(walking_false[2], 0.5203, atol=1e-3)),
+            ("TEST B", "moving peak remains essentially unchanged after DC removal",
+             np.isclose(walking_false[0], walking_true[0])
+             and np.isclose(walking_false[1], walking_true[1])
+             and np.isclose(walking_false[2], walking_true[2], atol=1e-3)),
+            ("TEST C", "static clutter matches the reference peak before DC removal",
+             np.isclose(clutter_false[0], 1.1992, atol=1e-3)
+             and np.isclose(clutter_false[1], 0.0, atol=1e-6)
+             and np.isclose(clutter_false[2], 0.5054, atol=1e-3)),
+            ("TEST D", "DC-removed clutter map matches the reference noise peak",
+             np.isclose(clutter_true[0], 9.8932, atol=1e-3)
+             and np.isclose(clutter_true[1], -5.2047, atol=1e-3)
+             and np.isclose(clutter_true[2], 0.0013, atol=1e-4)
+             and clutter_true[3] < 12.0 and walking_true[3] > 55.0),
+            ("COMBINED GUARD", "moving peak is much stronger than the remaining clutter-map peak",
+             walking_false[2] > 350 * clutter_true[2] and clutter_false[1] == 0.0),
+        )
+        for label, description, passed in tests:
+            print(f"{label} {'PASS' if passed else 'FAIL'}: {description}.")
+        passed_count = sum(bool(passed) for _, _, passed in tests)
+        print(f"Summary: {passed_count}/{len(tests)} checks passed.")
+        failed = passed_count != len(tests)
+    else:
+        print("Reference checks skipped: expected values apply only to seed 1.")
 
-assert np.isclose(walking_false[0], walking_true[0]) and np.isclose(walking_false[1], walking_true[1])
-assert np.isclose(walking_false[2], walking_true[2], atol=1e-3)
-print("TEST B PASS: slow-time DC removal leaves the moving target essentially unchanged (<0.01% power shift).")
+    print()
+    print("INFERENCE WARNING: the strongest cell alone does not establish occupancy;")
+    print("check absolute power, local background and persistence.")
+    return 1 if failed else 0
 
-assert np.isclose(clutter_false[0], 1.1992, atol=1e-3)
-assert np.isclose(clutter_false[1], 0.0, atol=1e-6)
-assert np.isclose(clutter_false[2], 0.5054, atol=1e-3)
-print("TEST C PASS: without DC removal, static clutter dominates at ~1.20 m, 0 m/s.")
 
-assert np.isclose(clutter_true[0], 9.8932, atol=1e-3)
-assert np.isclose(clutter_true[1], -5.2047, atol=1e-3)
-assert np.isclose(clutter_true[2], 0.0013, atol=1e-4)
-assert clutter_true[3] < 12.0 and walking_true[3] > 55.0
-print("TEST D PASS: after DC removal, clutter peak is a ~0.0013 noise bin (~11 dB/median).")
-
-# Compact combined guard (mirrors the original peak-report assertions).
-assert walking_false[2] > 350 * clutter_true[2] and clutter_false[1] == 0.0
-print("COMBINED GUARD PASS: moving peak survives, static peak is removed, noise peak remains.")
-
-print()
-print("INFERENCE WARNING: the strongest cell in the DC-removed clutter map is")
-print("not a person; check absolute power, local background and persistence.")
+if __name__ == "__main__":
+    raise SystemExit(main())
