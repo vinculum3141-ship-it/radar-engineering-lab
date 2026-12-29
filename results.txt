@@ -1,0 +1,13 @@
+case                       m     m/s     degrees
+k=  0 corrected=False [12.  0. 20.]
+k=  0 corrected=True  [12.  0. 20.]
+k= 10 corrected=False [12.      9.7656 23.7   ]
+k= 10 corrected=True  [12.      9.7656 20.    ]
+k=-10 corrected=False [12.     -9.7656 16.4   ]
+k=-10 corrected=True  [12.     -9.7656 20.    ]
+rx phase ramp         [12.      9.7656 22.4   ]
+known ramp removed    [12.      9.7656 20.    ]
+reversed rx           [ 12.       9.7656 -11.7   ]
+wrong geometry        [12.      9.7656 31.7   ]
+matched geometry      [12.      9.7656 20.    ]
+aliased k=20          [ 12.     -11.7188  32.    ]
